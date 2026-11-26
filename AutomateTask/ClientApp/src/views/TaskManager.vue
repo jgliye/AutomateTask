@@ -275,6 +275,15 @@
             </div>
             <div class="form-actions">
               <AButton type="primary" html-type="submit" :loading="busy === 'save'">保存任务</AButton>
+              <AButton
+                v-if="selected.type === TaskType.WorkHours"
+                type="primary"
+                :disabled="!!busy || checking.has(selected.id)"
+                :loading="busy === 'submit'"
+                @click="submitTask"
+              >
+                立即提交
+              </AButton>
               <AButton :disabled="!!busy" @click="resetDraft">重置配置</AButton>
               <span v-if="hasChanges" class="draft-label">有未保存的修改</span>
               <AButton class="task-log-link" type="link" :disabled="!!busy" @click="showLogs(selected.id)">
@@ -591,6 +600,19 @@ async function saveTask() {
   await perform('save', async () => {
     const result = await request(encodeURIComponent(selectedId.value), { method: 'PUT', body: draft.value });
     await refreshTasks(true);
+    notice.value = { type: 'success', text: result.message };
+  });
+}
+
+/** 仅提交已保存的当天工时，后台负责执行及重试，不自动保存草稿 */
+async function submitTask() {
+  if (hasChanges.value) {
+    notice.value = { type: 'warning', text: '当前有未保存的修改，请先保存任务后再立即提交' };
+    return;
+  }
+  await perform('submit', async () => {
+    const result = await request(encodeURIComponent(selectedId.value) + '/submit', { method: 'POST' });
+    await refreshTasks();
     notice.value = { type: 'success', text: result.message };
   });
 }

@@ -46,6 +46,11 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     public event Action? CrmOperationCompleted;
 
     /// <summary>
+    /// 手动提交已保存，通知调度器处理
+    /// </summary>
+    public event Action? SubmissionRequested;
+
+    /// <summary>
     /// 执行状态已成功保存
     /// </summary>
     public event Action? NotificationChanged;
@@ -258,6 +263,65 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
                 Settings = task.Settings with { Enabled = enabled }
             });
         }
+    }
+
+    /// <summary>
+    /// 保存当天手动提交意图，由后台复用工时执行和重试流程
+    /// </summary>
+    public void SubmitNow(string id)
+    {
+        lock (gate)
+        {
+            var task = GetTask(id);
+
+            if (task.Type != TaskType.WorkHours)
+                throw new ValidationException("只有工时任务支持立即提交");
+
+            if (crmBusy.Contains(id))
+                throw new ValidationException("该任务正在执行或进行 CRM 操作，请稍后再提交");
+
+            taskConfigService.UpdateByKey(id, current =>
+            {
+                var config = (WorkHoursConfig)current.Settings;
+                var now = DateTimeOffset.Now;
+                var date = DateOnly.FromDateTime(now.LocalDateTime);
+                var previous = current.LastExecution;
+
+                if (string.IsNullOrWhiteSpace(config.Account) || string.IsNullOrWhiteSpace(current.CrmSession))
+                    throw new ValidationException("请先登录该任务的 CRM 账号");
+
+                if (previous?.Date > date)
+                    throw new ValidationException("当前日期早于最近执行日期，请检查系统时间");
+
+                if (previous?.Date == date)
+                {
+                    if (previous.PostAttempted)
+                        throw new ValidationException("当天已尝试提交工时，为避免重复保存，请查看运行日志及 CRM 记录");
+
+                    if (!previous.Complete)
+                        throw new ValidationException("当天已有待执行或重试中的轮次，请等待当前轮次结束");
+                }
+
+                var updated = current with
+                {
+                    LastExecution = new ExecutionState
+                    {
+                        Date = date,
+                        Plan = config,
+                        Manual = true,
+                        Attempts = 0,
+                        StartedAt = now,
+                        RetryAt = now,
+                        Result = "已请求立即提交，等待执行"
+                    }
+                };
+                updated.Validate();
+                return updated;
+            }, BaseConfigType.ExecutionConfig);
+            log.LogInformation("[任务:{TaskId}] {TaskName}：请求立即提交当天工时，使用已保存配置", id, task.Name);
+        }
+
+        SubmissionRequested?.Invoke();
     }
 
     /// <summary>

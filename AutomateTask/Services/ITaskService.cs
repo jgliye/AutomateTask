@@ -28,6 +28,11 @@ public interface ITaskService
     event Action? CrmOperationCompleted;
 
     /// <summary>
+    /// 手动提交意图已保存，唤醒后台执行
+    /// </summary>
+    event Action? SubmissionRequested;
+
+    /// <summary>
     /// 执行状态已保存，需要向已连接的桌面端推送通知
     /// </summary>
     event Action? NotificationChanged;
@@ -71,6 +76,11 @@ public interface ITaskService
     /// 独立切换指定任务开关
     /// </summary>
     void SetEnabled(string id, bool enabled);
+
+    /// <summary>
+    /// 按已保存配置请求立即提交当天工时，保留防重状态
+    /// </summary>
+    void SubmitNow(string id);
 
     /// <summary>
     /// 登录 CRM 并拒绝同一账号重复绑定不同任务

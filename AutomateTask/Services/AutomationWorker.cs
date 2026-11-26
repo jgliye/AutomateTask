@@ -28,6 +28,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         using var timer = new ScheduleTimer(Wake);
         taskService.ConfigurationChanged += Wake;
         taskService.CrmOperationCompleted += Wake;
+        taskService.SubmissionRequested += Wake;
         log.LogInformation("多任务服务启动；错过首轮时间不会补跑");
 
         try
@@ -105,6 +106,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         {
             taskService.ConfigurationChanged -= Wake;
             taskService.CrmOperationCompleted -= Wake;
+            taskService.SubmissionRequested -= Wake;
             await Task.WhenAll(running.Values);
             log.LogInformation("多任务服务停止");
         }
@@ -127,7 +129,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
 
         // 系统日期回拨后等到最近执行日期，避免覆盖已有防重状态
         if (state?.Date > date)
-            return config.Enabled || state is { Complete: false, PostAttempted: true }
+            return config.Enabled || !state.Complete && (state.Manual || state.PostAttempted)
                 ? TaskService.Due(state.Date, "00:00") : null;
 
         if (state?.Date != date)
@@ -135,7 +137,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
 
         if (state is { Complete: false })
         {
-            if (!config.Enabled && !state.PostAttempted)
+            if (!config.Enabled && !state.Manual && !state.PostAttempted)
                 return now;
 
             var retry = state.RetryAt ?? now;
@@ -353,8 +355,8 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
 
         var plan = (WorkHoursConfig)state.Plan;
 
-        // 禁用后仍允许核实已发送的请求，但绝不再发送新的保存
-        if (!config.Enabled && !state.PostAttempted)
+        // 手动轮次不依赖定时开关；自动轮次禁用后只核实已发送的请求
+        if (!config.Enabled && !state.Manual && !state.PostAttempted)
         {
             Finish(task, state with { Attempts = Math.Max(1, state.Attempts) }, "跳过：自动填报已关闭");
             return;
@@ -392,7 +394,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
 
             stage = "判断重复日期及工作日日历";
 
-            if (!await taskService.ShouldRun(plan, date, requestToken))
+            if (!state.Manual && !await taskService.ShouldRun(plan, date, requestToken))
             {
                 Finish(task, state, "跳过：不在所选重复日期");
                 return;
@@ -422,7 +424,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
             requestToken.ThrowIfCancellationRequested();
             var latest = workHoursService.ReadConfig();
 
-            if (!latest.Enabled || latest.Account != plan.Account || latest.GetCrmOrigin() != plan.GetCrmOrigin())
+            if ((!latest.Enabled && !state.Manual) || latest.Account != plan.Account || latest.GetCrmOrigin() != plan.GetCrmOrigin())
             {
                 Finish(task, state, "跳过：保存前开关、绑定账号或 CRM 站点发生变化");
                 return;

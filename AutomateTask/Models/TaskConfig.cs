@@ -62,7 +62,9 @@ public sealed record TaskConfig
         if (LastExecution is not { } state)
             return;
 
-        if (state.Plan == null || state.Attempts < 1 || state.Attempts > state.Plan.MaxAttempts ||
+        if (state.Plan == null || state.Attempts < 0 || state.Attempts > state.Plan.MaxAttempts ||
+            (state.Attempts == 0 && (!state.Manual || state.Complete || state.PostAttempted || state.RetryAt == null)) ||
+            (state.Manual && Type != TaskType.WorkHours) ||
             (Type == TaskType.WorkHours && (state.Plan is not WorkHoursConfig || state.Notification != null)) ||
             (Type == TaskType.Notification && (state.Plan is not NotificationConfig || state.PostAttempted)) ||
             (state.Notification != null && (state.Notification.TaskId != Id || state.Notification.Date != state.Date)))

@@ -45,6 +45,16 @@ public sealed class TasksController(ITaskService taskService, ILogger<TasksContr
     }
 
     /// <summary>
+    /// 请求后台立即提交当天工时，不受浏览器断开或请求重发影响
+    /// </summary>
+    [HttpPost("{id}/submit")]
+    public IActionResult Submit(string id)
+    {
+        taskService.SubmitNow(id);
+        return Accepted(new { message = "已请求立即提交今天的工时；执行结果及重试进度请查看运行日志，不提交审批" });
+    }
+
+    /// <summary>
     /// 登录并核实本人身份，同时拒绝跨任务重复绑定账号
     /// </summary>
     [HttpPost("{id}/crm/login")]

@@ -20,6 +20,11 @@ public sealed record ExecutionState
     public TaskSchedule Plan { get; init; } = null!;
 
     /// <summary>
+    /// 手动提交轮次，忽略定时开关及重复规则，重试仍沿用本轮快照
+    /// </summary>
+    public bool Manual { get; init; }
+
+    /// <summary>
     /// 已开始的执行轮数
     /// </summary>
     [JsonRequired]
