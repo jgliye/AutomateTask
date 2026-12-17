@@ -59,24 +59,13 @@ internal static class NativeMethods
     /// 创建托盘图标使用的遮罩位图
     /// </summary>
     [DllImport("gdi32.dll", SetLastError = true)]
-    internal static extern IntPtr CreateBitmap(
-        int width,
-        int height,
-        uint planes,
-        uint bitsPerPixel,
-        byte[] bits);
+    internal static extern IntPtr CreateBitmap(int width, int height, uint planes, uint bitsPerPixel, byte[] bits);
 
     /// <summary>
     /// 创建可直接写入像素数据的 DIB 位图
     /// </summary>
     [DllImport("gdi32.dll", SetLastError = true)]
-    internal static extern IntPtr CreateDIBSection(
-        IntPtr deviceContext,
-        ref BitmapInfo bitmapInfo,
-        uint usage,
-        out IntPtr bits,
-        IntPtr section,
-        uint offset);
+    internal static extern IntPtr CreateDIBSection(IntPtr deviceContext, ref BitmapInfo bitmapInfo, uint usage, out IntPtr bits, IntPtr section, uint offset);
 
     /// <summary>
     /// 释放 GDI 对象
@@ -105,6 +94,9 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern uint RegisterWindowMessage(string name);
 
+    /// <summary>
+    /// Win32 DIB 位图信息头
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct BitmapInfoHeader
     {
@@ -121,12 +113,18 @@ internal static class NativeMethods
         internal uint ColorsImportant;
     }
 
+    /// <summary>
+    /// Win32 DIB 位图描述结构
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct BitmapInfo
     {
         internal BitmapInfoHeader Header;
     }
 
+    /// <summary>
+    /// Win32 图标句柄创建参数
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct IconInfo
     {
@@ -139,6 +137,9 @@ internal static class NativeMethods
         internal IntPtr ColorBitmap;
     }
 
+    /// <summary>
+    /// Shell_NotifyIcon 原生数据结构
+    /// </summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     internal struct NotifyIconData
     {

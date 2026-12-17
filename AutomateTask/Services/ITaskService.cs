@@ -13,14 +13,14 @@ public interface ITaskService
     IReadOnlyList<TaskConfig> Tasks { get; }
 
     /// <summary>
-    /// 是否存在已启用的定时通知任务
+    /// 是否需要运行桌面端以接收定时通知或工时执行结果
     /// </summary>
-    bool HasEnabledNotifications { get; }
+    bool DesktopRequired { get; }
 
     /// <summary>
-    /// 任务配置保存成功，需要重新判断桌面端运行需求
+    /// 任务配置保存成功，携带任务标识用于清理退避并重新判断桌面端运行需求
     /// </summary>
-    event Action? ConfigurationChanged;
+    event Action<string>? ConfigurationChanged;
 
     /// <summary>
     /// CRM 操作已结束，可重新安排等待该会话的任务
@@ -28,9 +28,9 @@ public interface ITaskService
     event Action? CrmOperationCompleted;
 
     /// <summary>
-    /// 手动提交意图已保存，唤醒后台执行
+    /// 手动提交意图已保存，携带任务标识唤醒后台执行
     /// </summary>
-    event Action? SubmissionRequested;
+    event Action<string>? SubmissionRequested;
 
     /// <summary>
     /// 执行状态已保存，需要向已连接的桌面端推送通知

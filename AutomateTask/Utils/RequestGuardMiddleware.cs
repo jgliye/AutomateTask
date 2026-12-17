@@ -1,12 +1,13 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
+using AutomateTask.Services;
 
 namespace AutomateTask.Utils;
 
 /// <summary>
 /// 限制本机入口并统一响应头与异常提示
 /// </summary>
-public sealed class RequestGuardMiddleware(RequestDelegate next)
+public sealed class RequestGuardMiddleware(RequestDelegate next, ILogger<RequestGuardMiddleware> log)
 {
     /// <summary>
     /// 对每个请求施加本机管理边界
@@ -40,10 +41,16 @@ public sealed class RequestGuardMiddleware(RequestDelegate next)
         }
         catch (Exception ex) when (!context.Response.HasStarted)
         {
-            context.Response.StatusCode = 400;
+            var isClientError = ex is ValidationException or InvalidDataException;
+
+            if (!isClientError)
+                log.LogError("接口请求异常[{Method} {Path}]：{Reason}",
+                    request.Method, request.Path.Value, WorkHoursService.GetErrorMessage(ex));
+
+            context.Response.StatusCode = isClientError ? 400 : 500;
             await context.Response.WriteAsJsonAsync(new
             {
-                error = ex is ValidationException or InvalidDataException ? ex.Message : "操作失败，请检查配置、会话或网络；未输出请求凭据"
+                error = isClientError ? ex.Message : "操作失败，请检查配置、会话或网络；未输出请求凭据"
             });
         }
     }

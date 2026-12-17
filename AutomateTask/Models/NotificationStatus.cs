@@ -6,7 +6,7 @@ namespace AutomateTask.Models;
 public sealed record NotificationStatus
 {
     /// <summary>
-    /// 是否存在已启用的定时通知任务，需要运行桌面端
+    /// 是否存在需要运行桌面端的已启用任务或当天手动工时结果
     /// </summary>
     public required bool DesktopRequired { get; init; }
 

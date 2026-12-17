@@ -45,5 +45,5 @@ public interface IWorkHoursService
     /// <summary>
     /// 单次保存，调用者必须先持久化未知状态
     /// </summary>
-    Task Save(TimesheetDay day, List<KeyValuePair<string, string>> body, DateOnly date, CancellationToken ct);
+    Task Save(TimesheetDay day, List<KeyValuePair<string, string>> body, DateOnly date, int timeoutSeconds, CancellationToken ct);
 }

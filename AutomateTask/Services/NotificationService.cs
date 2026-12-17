@@ -28,7 +28,7 @@ public sealed class NotificationService(ITaskService taskService, IHostApplicati
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         taskService.ConfigurationChanged += ConfigurationChanged;
-        taskService.NotificationChanged += PushState;
+        taskService.NotificationChanged += NotificationChanged;
 
         try
         {
@@ -91,14 +91,23 @@ public sealed class NotificationService(ITaskService taskService, IHostApplicati
         finally
         {
             taskService.ConfigurationChanged -= ConfigurationChanged;
-            taskService.NotificationChanged -= PushState;
+            taskService.NotificationChanged -= NotificationChanged;
         }
     }
 
     /// <summary>
     /// 配置落库后唤起需要的桌面端，并更新已连接的会话
     /// </summary>
-    private void ConfigurationChanged()
+    private void ConfigurationChanged(string _)
+    {
+        launches.Writer.TryWrite(0);
+        PushState();
+    }
+
+    /// <summary>
+    /// 状态更新时向已连接桌面端推送，并在需要时唤起桌面端（如手动工时结果）
+    /// </summary>
+    private void NotificationChanged()
     {
         launches.Writer.TryWrite(0);
         PushState();
@@ -144,7 +153,7 @@ public sealed class NotificationService(ITaskService taskService, IHostApplicati
 
                 try
                 {
-                    if (taskService.HasEnabledNotifications)
+                    if (taskService.DesktopRequired)
                         StartDesktop();
                 }
                 catch (Exception ex)

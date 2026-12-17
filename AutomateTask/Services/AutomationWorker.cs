@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Channels;
 using AutomateTask.Enums;
@@ -12,6 +13,7 @@ namespace AutomateTask.Services;
 public sealed class AutomationWorker(ITaskService taskService, ILogger<AutomationWorker> log) : BackgroundService
 {
     private readonly DateTimeOffset boot = DateTimeOffset.Now;
+    private readonly ConcurrentQueue<string> clearedDeferred = new();
     private readonly Channel<byte> changes = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {
         SingleReader = true,
@@ -26,9 +28,9 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         var running = new Dictionary<string, Task<DateTimeOffset?>>();
         var deferred = new Dictionary<string, DateTimeOffset>();
         using var timer = new ScheduleTimer(Wake);
-        taskService.ConfigurationChanged += Wake;
+        taskService.ConfigurationChanged += ClearDeferredAndWake;
         taskService.CrmOperationCompleted += Wake;
-        taskService.SubmissionRequested += Wake;
+        taskService.SubmissionRequested += ClearDeferredAndWake;
         log.LogInformation("多任务服务启动；错过首轮时间不会补跑");
 
         try
@@ -38,6 +40,11 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
                 // 合并本轮开始前的变更，读取快照期间发生的事件留到下一轮
                 while (changes.Reader.TryRead(out _))
                 {
+                }
+
+                while (clearedDeferred.TryDequeue(out var clearedId))
+                {
+                    deferred.Remove(clearedId);
                 }
 
                 foreach (var id in running.Where(item => item.Value.IsCompleted).Select(item => item.Key).ToArray())
@@ -104,12 +111,21 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         }
         finally
         {
-            taskService.ConfigurationChanged -= Wake;
+            taskService.ConfigurationChanged -= ClearDeferredAndWake;
             taskService.CrmOperationCompleted -= Wake;
-            taskService.SubmissionRequested -= Wake;
+            taskService.SubmissionRequested -= ClearDeferredAndWake;
             await Task.WhenAll(running.Values);
             log.LogInformation("多任务服务停止");
         }
+    }
+
+    /// <summary>
+    /// 配置保存或手动提交时清除该任务旧的失败退避，立即重新参与调度
+    /// </summary>
+    private void ClearDeferredAndWake(string taskId)
+    {
+        clearedDeferred.Enqueue(taskId);
+        Wake();
     }
 
     /// <summary>
@@ -261,7 +277,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         state = state with { Attempts = state.Attempts + 1, RetryAt = now.AddSeconds(plan.RetryIntervalSeconds) };
         taskService.SaveState(task.Id, state);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(110, plan.RetryIntervalSeconds - 1)));
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(120, plan.RetryIntervalSeconds - 1)));
 
         try
         {
@@ -380,7 +396,7 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
         };
         taskService.SaveState(task.Id, state);
         using var roundDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        roundDeadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(110, plan.RetryIntervalSeconds - 1)));
+        roundDeadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(300, plan.RetryIntervalSeconds - 1)));
         var requestToken = roundDeadline.Token;
         var stage = "核实已尝试保存的结果";
 
@@ -440,7 +456,8 @@ public sealed class AutomationWorker(ITaskService taskService, ILogger<Automatio
             state = state with { PostAttempted = true, Result = "保存结果待核实，禁止再次 POST" };
             taskService.SaveState(task.Id, state);
             stage = "提交当天工时";
-            await workHoursService.Save(day, body, date, requestToken);
+            // POST 本身使用配置的独立超时，避免在整轮剩余时间极短时发出请求后被立即截断
+            await workHoursService.Save(day, body, date, plan.TimeoutSeconds, ct);
             stage = "核实保存结果";
             await Verify(task, workHoursService, state, requestToken);
         }

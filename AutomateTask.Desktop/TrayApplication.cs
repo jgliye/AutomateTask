@@ -19,6 +19,7 @@ namespace AutomateTask.Desktop;
 /// </summary>
 internal sealed class TrayApplication : Application, IDisposable
 {
+    private static readonly byte[] AckPayload = [1];
     private readonly string root;
     private readonly string receiptPath;
     private readonly NotifyIcon icon;
@@ -116,7 +117,7 @@ internal sealed class TrayApplication : Application, IDisposable
 
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(3));
-                await pipe.WriteAsync(new byte[] { 1 }, deadline.Token).ConfigureAwait(false);
+                await pipe.WriteAsync(AckPayload, deadline.Token).ConfigureAwait(false);
 
                 if (!keepRunning)
                 {

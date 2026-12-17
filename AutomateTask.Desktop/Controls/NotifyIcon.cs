@@ -216,7 +216,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
         if (taskbarCreatedMessage == 0)
             throw CreateShellException("注册任务栏恢复消息失败");
 
-        blinkTimer = new DispatcherTimer();
+        blinkTimer = new();
         blinkTimer.Tick += BlinkTimer_Tick;
     }
 
@@ -380,18 +380,13 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
     /// <summary>
     /// 闪烁间隔变化时更新计时器
     /// </summary>
-    private static void OnBlinkIntervalChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
+    private static void OnBlinkIntervalChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((NotifyIcon)d).blinkTimer.Interval = (TimeSpan)e.NewValue;
-    }
 
     /// <summary>
     /// 验证闪烁间隔为正数
     /// </summary>
-    private static bool IsValidBlinkInterval(object value)
-    {
-        return value is TimeSpan interval && interval > TimeSpan.Zero;
-    }
+    private static bool IsValidBlinkInterval(object value) => value is TimeSpan interval && interval > TimeSpan.Zero;
 
     /// <summary>
     /// 创建或刷新原生托盘图标
@@ -510,10 +505,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
     /// <summary>
     /// 切换闪烁时的图标显示状态
     /// </summary>
-    private void BlinkTimer_Tick(object? sender, EventArgs e)
-    {
-        SetIconHidden(!isBlinkHidden);
-    }
+    private void BlinkTimer_Tick(object? sender, EventArgs e) => SetIconHidden(!isBlinkHidden);
 
     /// <summary>
     /// 在同一托盘项中切换真实图标和透明图标
@@ -569,13 +561,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
             }
         };
 
-        var colorBitmap = NativeMethods.CreateDIBSection(
-            IntPtr.Zero,
-            ref bitmapInfo,
-            NativeMethods.DIB_RGB_COLORS,
-            out var colorBitmapBits,
-            IntPtr.Zero,
-            0);
+        var colorBitmap = NativeMethods.CreateDIBSection(IntPtr.Zero, ref bitmapInfo, NativeMethods.DIB_RGB_COLORS, out var colorBitmapBits, IntPtr.Zero, 0);
         if (colorBitmap == IntPtr.Zero || colorBitmapBits == IntPtr.Zero)
         {
             if (colorBitmap != IntPtr.Zero)
@@ -718,12 +704,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
             return;
 
         if (ContextMenu.ReadLocalValue(DataContextProperty) == DependencyProperty.UnsetValue)
-        {
-            BindingOperations.SetBinding(
-                ContextMenu,
-                DataContextProperty,
-                new Binding(nameof(DataContext)) { Source = this });
-        }
+            BindingOperations.SetBinding(ContextMenu, DataContextProperty, new Binding(nameof(DataContext)) { Source = this });
 
         NativeMethods.SetForegroundWindow(messageWindow.Handle);
         ContextMenu.PlacementTarget = null;
@@ -790,13 +771,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
             }
         };
 
-        var colorBitmap = NativeMethods.CreateDIBSection(
-            IntPtr.Zero,
-            ref bitmapInfo,
-            NativeMethods.DIB_RGB_COLORS,
-            out var bitmapBits,
-            IntPtr.Zero,
-            0);
+        var colorBitmap = NativeMethods.CreateDIBSection(IntPtr.Zero, ref bitmapInfo, NativeMethods.DIB_RGB_COLORS, out var bitmapBits, IntPtr.Zero, 0);
 
         if (colorBitmap == IntPtr.Zero)
             throw CreateShellException("创建托盘图标颜色位图失败。");
@@ -814,12 +789,7 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
 
             var maskStride = ((convertedBitmap.PixelWidth + 31) / 32) * 4;
             var maskBits = new byte[maskStride * convertedBitmap.PixelHeight];
-            maskBitmap = NativeMethods.CreateBitmap(
-                convertedBitmap.PixelWidth,
-                convertedBitmap.PixelHeight,
-                1,
-                1,
-                maskBits);
+            maskBitmap = NativeMethods.CreateBitmap(convertedBitmap.PixelWidth, convertedBitmap.PixelHeight, 1, 1, maskBits);
 
             if (maskBitmap == IntPtr.Zero)
                 throw CreateShellException("创建托盘图标遮罩位图失败。");
@@ -873,16 +843,10 @@ internal sealed class NotifyIcon : FrameworkElement, IDisposable
     /// <summary>
     /// 根据最后一个 Win32 错误创建异常
     /// </summary>
-    private static Win32Exception CreateShellException(string message)
-    {
-        return new Win32Exception(Marshal.GetLastWin32Error(), message);
-    }
+    private static Win32Exception CreateShellException(string message) => new(Marshal.GetLastWin32Error(), message);
 
     /// <summary>
     /// 确保组件尚未释放
     /// </summary>
-    private void ThrowIfDisposed()
-    {
-        ObjectDisposedException.ThrowIf(isDisposed, this);
-    }
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(isDisposed, this);
 }

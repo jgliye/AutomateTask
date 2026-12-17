@@ -67,5 +67,8 @@ public abstract record TaskSchedule
         if (!TimeOnly.TryParseExact(RunAt, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ||
             TimeoutSeconds is < 5 or > 90 || RetryIntervalSeconds is < 10 or > 86400 || MaxRetries is < 0 or > 20)
             throw new ValidationException("执行时间、超时或重试参数无效（重试间隔 10–86400 秒，次数 0–20）");
+
+        if (RetryIntervalSeconds < TimeoutSeconds + 5)
+            throw new ValidationException("重试间隔须至少比单次网络超时大 5 秒");
     }
 }

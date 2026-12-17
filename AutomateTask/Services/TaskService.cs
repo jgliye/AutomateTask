@@ -18,6 +18,9 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     private readonly Dictionary<string, string> pendingAccounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> crmBusy = [];
     private readonly ConcurrentDictionary<string, string> statuses = new();
+    private readonly SemaphoreSlim calendarGate = new(1, 1);
+    private readonly Dictionary<int, Dictionary<string, bool>> annualHolidays = [];
+    private readonly Dictionary<DateOnly, bool> workdayCache = [];
     private readonly HttpClient calendar = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = Timeout.InfiniteTimeSpan,
@@ -25,20 +28,41 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     };
 
     /// <summary>
-    /// 直接读取各任务记录，不再维护全局任务目录
+    /// 读取可解析的任务记录，单条损坏时记录状态并跳过，避免影响其他任务
     /// </summary>
-    public IReadOnlyList<TaskConfig> Tasks => taskConfigService.GetList(BaseConfigType.ExecutionConfig);
+    public IReadOnlyList<TaskConfig> Tasks
+    {
+        get
+        {
+            var result = new List<TaskConfig>();
+
+            foreach (var item in taskConfigService.GetList(BaseConfigType.ExecutionConfig))
+            {
+                if (item.Value != null)
+                {
+                    result.Add(item.Value);
+                    continue;
+                }
+
+                var error = "配置或状态读取失败：" + WorkHoursService.GetErrorMessage(item.Error!);
+
+                if (SetStatus(item.Key, error))
+                    log.LogError("[任务:{TaskId}] {Reason}", item.Key, error);
+            }
+
+            return result;
+        }
+    }
 
     /// <summary>
-    /// 仅在启动或配置变化时判断是否需要运行桌面端
+    /// 判断是否需要运行桌面端（存在任意已启用任务或当天待投递的手动工时通知）
     /// </summary>
-    public bool HasEnabledNotifications => Tasks.Any(task =>
-        task.Type == TaskType.Notification && task.Settings is NotificationConfig { Enabled: true });
+    public bool DesktopRequired => NeedsDesktop(Tasks, DateOnly.FromDateTime(DateTime.Today));
 
     /// <summary>
     /// 任务配置已成功保存
     /// </summary>
-    public event Action? ConfigurationChanged;
+    public event Action<string>? ConfigurationChanged;
 
     /// <summary>
     /// CRM 操作已释放会话占用
@@ -48,7 +72,7 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     /// <summary>
     /// 手动提交已保存，通知调度器处理
     /// </summary>
-    public event Action? SubmissionRequested;
+    public event Action<string>? SubmissionRequested;
 
     /// <summary>
     /// 执行状态已成功保存
@@ -123,8 +147,25 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
         var now = DateTimeOffset.Now;
         var result = new List<TaskOverview>();
 
-        foreach (var task in Tasks)
+        foreach (var item in taskConfigService.GetList(BaseConfigType.ExecutionConfig))
         {
+            if (item.Value is not { } task)
+            {
+                result.Add(new TaskOverview
+                {
+                    Id = item.Key,
+                    Name = item.Key,
+                    Type = TaskType.Notification,
+                    Settings = null,
+                    NextRun = null,
+                    Result = "配置或状态读取失败：" + WorkHoursService.GetErrorMessage(item.Error!),
+                    Attempt = 0,
+                    MaxAttempts = 0,
+                    Crm = null
+                });
+                continue;
+            }
+
             try
             {
                 task.Validate();
@@ -204,65 +245,75 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     {
         lock (gate)
         {
-            var task = GetTask(id);
-
-            if (pendingAccounts.ContainsValue(id))
-                throw new ValidationException("该任务正在登录，请完成后再修改配置");
-
-            ValidateName(request.Name, id);
-            var changedOrigin = false;
-            taskConfigService.UpdateByKey(task.Id, current =>
-            {
-                TaskSchedule settings = request.Settings;
-
-                if (current.Type == TaskType.WorkHours && settings is WorkHoursConfig config)
-                {
-                    var saved = (WorkHoursConfig)current.Settings;
-                    changedOrigin = saved.GetCrmOrigin() != config.GetCrmOrigin();
-
-                    if (changedOrigin && crmBusy.Contains(id))
-                        throw new ValidationException("该任务正在填报或检查 CRM，请完成后再更换站点");
-
-                    settings = config with { Account = changedOrigin ? "" : saved.Account };
-                }
-                else if (current.Type != TaskType.Notification || settings is not NotificationConfig)
-                {
-                    throw new ValidationException("配置与任务类型不匹配");
-                }
-
-                var updated = current with
-                {
-                    Name = request.Name.Trim(),
-                    Settings = settings,
-                    CrmSession = changedOrigin ? null : current.CrmSession
-                };
-                updated.Validate();
-                return updated;
-            }, BaseConfigType.ExecutionConfig);
-
-            if (changedOrigin && workHours.Remove(id, out var workHoursService))
-                workHoursService.Dispose();
-
-            log.LogInformation("[任务:{TaskId}] {TaskName}：配置已保存", id, request.Name.Trim());
+            SaveCore(id, request);
         }
 
-        ConfigurationChanged?.Invoke();
+        ConfigurationChanged?.Invoke(id);
     }
 
     /// <summary>
-    /// 切换开关时保留任务的其他已保存设置
+    /// 切换开关时保留任务的其他已保存设置，在锁外触发变更事件
     /// </summary>
     public void SetEnabled(string id, bool enabled)
     {
         lock (gate)
         {
             var task = GetTask(id);
-            Save(id, new TaskEditRequest
+            SaveCore(id, new TaskEditRequest
             {
                 Name = task.Name,
                 Settings = task.Settings with { Enabled = enabled }
             });
         }
+
+        ConfigurationChanged?.Invoke(id);
+    }
+
+    /// <summary>
+    /// 在调用方已持有 gate 锁的情况下校验并保存任务配置
+    /// </summary>
+    private void SaveCore(string id, TaskEditRequest request)
+    {
+        var task = GetTask(id);
+
+        if (pendingAccounts.ContainsValue(id))
+            throw new ValidationException("该任务正在登录，请完成后再修改配置");
+
+        ValidateName(request.Name, id);
+        var changedOrigin = false;
+        taskConfigService.UpdateByKey(task.Id, current =>
+        {
+            TaskSchedule settings = request.Settings;
+
+            if (current.Type == TaskType.WorkHours && settings is WorkHoursConfig config)
+            {
+                var saved = (WorkHoursConfig)current.Settings;
+                changedOrigin = saved.GetCrmOrigin() != config.GetCrmOrigin();
+
+                if (changedOrigin && crmBusy.Contains(id))
+                    throw new ValidationException("该任务正在填报或检查 CRM，请完成后再更换站点");
+
+                settings = config with { Account = changedOrigin ? "" : saved.Account };
+            }
+            else if (current.Type != TaskType.Notification || settings is not NotificationConfig)
+            {
+                throw new ValidationException("配置与任务类型不匹配");
+            }
+
+            var updated = current with
+            {
+                Name = request.Name.Trim(),
+                Settings = settings,
+                CrmSession = changedOrigin ? null : current.CrmSession
+            };
+            updated.Validate();
+            return updated;
+        }, BaseConfigType.ExecutionConfig);
+
+        if (changedOrigin && workHours.Remove(id, out var workHoursService))
+            workHoursService.Dispose();
+
+        log.LogInformation("[任务:{TaskId}] {TaskName}：配置已保存", id, request.Name.Trim());
     }
 
     /// <summary>
@@ -321,7 +372,7 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
             log.LogInformation("[任务:{TaskId}] {TaskName}：请求立即提交当天工时，使用已保存配置", id, task.Name);
         }
 
-        SubmissionRequested?.Invoke();
+        SubmissionRequested?.Invoke(id);
     }
 
     /// <summary>
@@ -510,15 +561,15 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     public NotificationStatus GetNotificationStatus(IReadOnlySet<string> receipts)
     {
         var tasks = Tasks;
+        var date = DateOnly.FromDateTime(DateTime.Today);
         var status = new NotificationStatus
         {
-            DesktopRequired = tasks.Any(task => task.Type == TaskType.Notification && task.Settings is NotificationConfig { Enabled: true })
+            DesktopRequired = NeedsDesktop(tasks, date)
         };
 
         if (!status.DesktopRequired)
             return status;
 
-        var date = DateOnly.FromDateTime(DateTime.Today);
         var pending = new List<TaskNotification>();
 
         foreach (var task in tasks)
@@ -565,6 +616,13 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
 
         return status with { Notification = pending.OrderBy(item => item.CreatedAt).FirstOrDefault() };
     }
+
+    /// <summary>
+    /// 判断是否存在需要桌面托盘接收通知的启用任务或当天手动工时结果
+    /// </summary>
+    private static bool NeedsDesktop(IReadOnlyList<TaskConfig> tasks, DateOnly today) => tasks.Any(task =>
+        task.Settings.Enabled ||
+        (task.Type == TaskType.WorkHours && task.LastExecution is { Manual: true, Complete: true } state && state.Date == today));
 
     /// <summary>
     /// 合并首个托盘回执，其他用户仍按自己的回执接收
@@ -656,7 +714,7 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
     }
 
     /// <summary>
-    /// 判断重复日期，仅工作日模式请求并交叉核对年度与每日节假日历
+    /// 判断重复日期，仅工作日模式请求并交叉核对年度与每日节假日历，核对通过后按年/日缓存
     /// </summary>
     public async Task<bool> ShouldRun(TaskSchedule config, DateOnly date, CancellationToken ct)
     {
@@ -668,39 +726,94 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
         if (config.RepeatMode != "Workdays")
             throw new InvalidDataException("重复方式无效");
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(config.TimeoutSeconds));
-        using var annualDocument = JsonDocument.Parse(await calendar.GetStringAsync(
-            $"https://timor.tech/api/holiday/year/{date.Year}/", deadline.Token));
-        using var dailyDocument = JsonDocument.Parse(await calendar.GetStringAsync(
-            $"https://timor.tech/api/holiday/info/{date:yyyy-MM-dd}", deadline.Token));
-        var annual = annualDocument.RootElement;
-        var daily = dailyDocument.RootElement;
+        await calendarGate.WaitAsync(ct);
 
+        try
+        {
+            if (workdayCache.TryGetValue(date, out var cached))
+                return cached;
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(config.TimeoutSeconds));
+
+            if (!annualHolidays.TryGetValue(date.Year, out var yearMap))
+            {
+                using var annualDocument = JsonDocument.Parse(await calendar.GetStringAsync(
+                    $"https://timor.tech/api/holiday/year/{date.Year}/", deadline.Token));
+                yearMap = ParseAnnualHolidays(annualDocument.RootElement, date.Year);
+
+                if (annualHolidays.Count >= 4)
+                    annualHolidays.Clear();
+
+                annualHolidays[date.Year] = yearMap;
+            }
+
+            using var dailyDocument = JsonDocument.Parse(await calendar.GetStringAsync(
+                $"https://timor.tech/api/holiday/info/{date:yyyy-MM-dd}", deadline.Token));
+            var daily = dailyDocument.RootElement;
+
+            try
+            {
+                var weekday = WeekDay(date);
+                var hasException = yearMap.TryGetValue(date.ToString("MM-dd"), out var isHoliday);
+                var expected = hasException ? (isHoliday ? 2 : 3) : (weekday > 5 ? 1 : 0);
+                var type = daily.GetProperty("type");
+
+                if (daily.GetProperty("code").GetInt32() != 0 || type.GetProperty("type").GetInt32() != expected ||
+                    type.GetProperty("week").GetInt32() != weekday ||
+                    (hasException && daily.GetProperty("holiday").GetProperty("holiday").GetBoolean() != isHoliday))
+                    throw new InvalidDataException("年度和每日节假日历不一致");
+
+                var isWorkday = expected is 0 or 3;
+
+                if (workdayCache.Count >= 64)
+                    workdayCache.Clear();
+
+                workdayCache[date] = isWorkday;
+                return isWorkday;
+            }
+            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                throw new InvalidDataException("节假日历接口数据格式异常");
+            }
+        }
+        finally
+        {
+            calendarGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 校验并解析年度节假日映射表
+    /// </summary>
+    private static Dictionary<string, bool> ParseAnnualHolidays(JsonElement annual, int year)
+    {
         try
         {
             var holidays = annual.GetProperty("holiday");
             var entries = holidays.EnumerateObject().ToArray();
 
             if (annual.GetProperty("code").GetInt32() != 0 || entries.Length < 10 ||
-                holidays.GetProperty("01-01").GetProperty("date").GetString() != $"{date.Year}-01-01" ||
-                holidays.GetProperty("10-01").GetProperty("date").GetString() != $"{date.Year}-10-01" ||
-                entries.Any(e => !DateOnly.TryParseExact(e.Value.GetProperty("date").GetString(), "yyyy-MM-dd", out var d) ||
-                    d.Year != date.Year || e.Name != d.ToString("MM-dd") ||
-                    e.Value.GetProperty("holiday").ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                holidays.GetProperty("01-01").GetProperty("date").GetString() != $"{year}-01-01" ||
+                holidays.GetProperty("10-01").GetProperty("date").GetString() != $"{year}-10-01")
                 throw new InvalidDataException("年度节假日历不完整");
 
-            var weekday = date.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)date.DayOfWeek;
-            var hasException = holidays.TryGetProperty(date.ToString("MM-dd"), out var exception);
-            var expected = hasException ? (exception.GetProperty("holiday").GetBoolean() ? 2 : 3) : (weekday > 5 ? 1 : 0);
-            var type = daily.GetProperty("type");
+            var map = new Dictionary<string, bool>(entries.Length, StringComparer.Ordinal);
 
-            if (daily.GetProperty("code").GetInt32() != 0 || type.GetProperty("type").GetInt32() != expected ||
-                type.GetProperty("week").GetInt32() != weekday ||
-                (hasException && daily.GetProperty("holiday").GetProperty("holiday").GetBoolean() != exception.GetProperty("holiday").GetBoolean()))
-                throw new InvalidDataException("年度和每日节假日历不一致");
+            foreach (var entry in entries)
+            {
+                var dateText = entry.Value.GetProperty("date").GetString();
+                var holidayKind = entry.Value.GetProperty("holiday").ValueKind;
 
-            return expected is 0 or 3;
+                if (!DateOnly.TryParseExact(dateText, "yyyy-MM-dd", out var d) ||
+                    d.Year != year || entry.Name != d.ToString("MM-dd") ||
+                    holidayKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("年度节假日历不完整");
+
+                map[entry.Name] = holidayKind == JsonValueKind.True;
+            }
+
+            return map;
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
         {
@@ -755,5 +868,6 @@ public sealed class TaskService(IBaseConfigService<TaskConfig> taskConfigService
         }
 
         calendar.Dispose();
+        calendarGate.Dispose();
     }
 }

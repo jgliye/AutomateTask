@@ -9,7 +9,7 @@ if (!$url.IsAbsoluteUri -or $url.Scheme -ne 'http' -or $url.Host -ne '127.0.0.1'
     throw '请在 appsettings.Production.json 中配置有效的本机服务地址'
 }
 $overview = Invoke-RestMethod -Uri ($url.GetLeftPart([UriPartial]::Authority) + '/api/tasks') -TimeoutSec 15
-$required = @($overview.tasks | Where-Object { $_.type -eq 2 -and $_.settings.enabled }).Count -gt 0
+$required = @($overview.tasks | Where-Object { $_.settings.enabled }).Count -gt 0
 if (!$required) { exit 0 }
 
 $desktop = Join-Path $Root 'Tray\AutomateTask.Desktop.exe'

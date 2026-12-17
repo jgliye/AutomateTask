@@ -194,21 +194,27 @@
                   <AInput v-model:value="draft.settings.project" :maxlength="80" />
                 </AFormItem>
                 <div class="field-grid time-range">
-                  <AFormItem label="上午首格" :name="['settings', 'morningStart']" :rules="required">
+                  <AFormItem label="上午首格" :name="['settings', 'morningStart']" :rules="timeRangeRules">
                     <ASelect v-model:value="draft.settings.morningStart" :options="timeOptions" />
                   </AFormItem>
-                  <AFormItem label="上午末格 / 结束时刻" :name="['settings', 'morningEnd']" :rules="required">
+                  <AFormItem label="上午末格 / 结束时刻" :name="['settings', 'morningEnd']" :rules="timeRangeRules">
                     <ASelect v-model:value="draft.settings.morningEnd" :options="timeOptions" />
                   </AFormItem>
-                  <AFormItem label="下午首格" :name="['settings', 'afternoonStart']" :rules="required">
+                  <AFormItem label="下午首格" :name="['settings', 'afternoonStart']" :rules="timeRangeRules">
                     <ASelect v-model:value="draft.settings.afternoonStart" :options="timeOptions" />
                   </AFormItem>
-                  <AFormItem label="下午末格 / 结束时刻" :name="['settings', 'afternoonEnd']" :rules="required">
+                  <AFormItem label="下午末格 / 结束时刻" :name="['settings', 'afternoonEnd']" :rules="timeRangeRules">
                     <ASelect v-model:value="draft.settings.afternoonEnd" :options="timeOptions" />
                   </AFormItem>
                 </div>
                 <ACheckbox v-model:checked="draft.settings.includeEnd">包含末尾标签（计半小时）</ACheckbox>
-                <p class="field-hint">{{ selectedSlots.length }} 个时间格，12:00、12:30 固定休息</p>
+                <p class="field-hint">
+                  {{
+                    isTimeRangeValid
+                      ? `${selectedSlots.length} 个时间格，12:00、12:30 固定休息`
+                      : '时间段须有序且不重叠，且至少包含一个有效工作格'
+                  }}
+                </p>
               </section>
             </div>
             <details class="advanced-settings">
@@ -236,7 +242,7 @@
                     class="full-width"
                   />
                 </AFormItem>
-                <AFormItem label="重试间隔（秒）" :name="['settings', 'retryIntervalSeconds']" :rules="required">
+                <AFormItem label="重试间隔（秒）" :name="['settings', 'retryIntervalSeconds']" :rules="retryIntervalRules">
                   <AInputNumber
                     v-model:value="draft.settings.retryIntervalSeconds"
                     :min="10"
@@ -278,8 +284,9 @@
               <AButton
                 v-if="selected.type === TaskType.WorkHours"
                 type="primary"
-                :disabled="!!busy || checking.has(selected.id)"
+                :disabled="!!busy || checking.has(selected.id) || !selected.settings?.account"
                 :loading="busy === 'submit'"
+                :title="selected.settings?.account ? '使用已保存配置立即提交当天工时' : '请先登录该任务的 CRM 账号'"
                 @click="submitTask"
               >
                 立即提交
@@ -425,6 +432,24 @@ const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '�
 const required = [{ required: true, message: '请填写此项' }];
 const weekRules = [{ type: 'array', required: true, min: 1, message: '请至少选择一个星期' }];
 const projectRules = [{ required: true, pattern: /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, message: '请输入有效项目号' }];
+const timeRangeRules = [
+  { required: true, message: '请选择时间' },
+  {
+    validator: async () => {
+      if (!isTimeRangeValid.value) throw new Error('首尾须有序不重叠且至少包含一个工作格');
+    },
+  },
+];
+const retryIntervalRules = [
+  { required: true, message: '请填写此项' },
+  {
+    validator: async (_, value) => {
+      const timeout = draft.value?.settings?.timeoutSeconds ?? 20;
+      if (typeof value === 'number' && value < timeout + 5)
+        throw new Error(`重试间隔须至少比单次网络超时大 5 秒（≥ ${timeout + 5} 秒）`);
+    },
+  },
+];
 const levelOptions = [
   { label: '全部级别', value: '' },
   { label: '信息', value: 'INFO' },
@@ -470,9 +495,30 @@ const logTaskOptions = computed(() => [
   { label: '全部任务', value: '' },
   ...tasks.value.map((task) => ({ label: task.name, value: task.id })),
 ]);
+const isTimeRangeValid = computed(() => {
+  if (selected.value?.type !== TaskType.WorkHours || !draft.value) return true;
+  const config = draft.value.settings;
+  if (
+    !config.morningStart ||
+    !config.morningEnd ||
+    !config.afternoonStart ||
+    !config.afternoonEnd ||
+    config.morningStart > config.morningEnd ||
+    config.morningEnd >= config.afternoonStart ||
+    config.afternoonStart > config.afternoonEnd
+  )
+    return false;
+  return selectedSlots.value.length > 0;
+});
 const selectedSlots = computed(() => {
   if (selected.value?.type !== TaskType.WorkHours || !draft.value) return [];
   const config = draft.value.settings;
+  if (
+    config.morningStart > config.morningEnd ||
+    config.morningEnd >= config.afternoonStart ||
+    config.afternoonStart > config.afternoonEnd
+  )
+    return [];
   return timeLabels.value.filter(
     (time) =>
       !['12:00', '12:30'].includes(time) &&
@@ -604,16 +650,28 @@ async function saveTask() {
   });
 }
 
-/** 仅提交已保存的当天工时，后台负责执行及重试，不自动保存草稿 */
-async function submitTask() {
+/** 仅提交已保存的当天工时，二次确认后由后台执行及重试，不自动保存草稿 */
+function submitTask() {
+  if (!selected.value?.settings?.account) {
+    notice.value = { type: 'warning', text: '请先登录该任务的 CRM 账号后再立即提交' };
+    return;
+  }
   if (hasChanges.value) {
     notice.value = { type: 'warning', text: '当前有未保存的修改，请先保存任务后再立即提交' };
     return;
   }
-  await perform('submit', async () => {
-    const result = await request(encodeURIComponent(selectedId.value) + '/submit', { method: 'POST' });
-    await refreshTasks();
-    notice.value = { type: 'success', text: result.message };
+  const task = selected.value;
+  AModal.confirm({
+    title: '确认立即提交当天工时？',
+    content: `任务「${task.name}」将使用已保存配置（账号 ${task.settings.account}、项目 ${task.settings.project}、共 ${selectedSlots.value.length / 2} 小时）立即填报今天工时，不提交审批。`,
+    okText: '确认提交',
+    cancelText: '取消',
+    onOk: () =>
+      perform('submit', async () => {
+        const result = await request(encodeURIComponent(task.id) + '/submit', { method: 'POST' });
+        await refreshTasks();
+        notice.value = { type: 'success', text: result.message };
+      }),
   });
 }
 

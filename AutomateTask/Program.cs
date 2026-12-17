@@ -23,11 +23,16 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     ContentRootPath = root,
     WebRootPath = Path.Combine(root, "wwwroot", "Web")
 });
-builder.Services.AddSingleton(_ => new FreeSqlBuilder()
-       .UseConnectionString(DataType.Sqlite, $"Data Source={Path.Combine(root, "AutomateTask.db")};Pooling=False;Synchronous=Full;Default Timeout=5")
-       .UseAdoConnectionPool(true)
-       .UseAutoSyncStructure(true)
-       .Build());
+builder.Services.AddSingleton(_ =>
+{
+    var orm = new FreeSqlBuilder()
+        .UseConnectionString(DataType.Sqlite, $"Data Source={Path.Combine(root, "AutomateTask.db")};Synchronous=Full;Default Timeout=5")
+        .UseAdoConnectionPool(true)
+        .UseAutoSyncStructure(true)
+        .Build();
+    orm.Ado.ExecuteNonQuery("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    return orm;
+});
 builder.Services.AddSingleton(typeof(IBaseConfigService<>), typeof(BaseConfigService<>));
 
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 16 * 1024);

@@ -24,11 +24,12 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
     private readonly string key;
     private Uri? activeOrigin;
     private string? pendingSession;
+    private string? persistedSnapshot;
 
     /// <summary>
     /// 最近一次实际 CRM 身份检查结果
     /// </summary>
-    public CrmSessionStatus Crm { get; private set; } = new CrmSessionStatus
+    public CrmSessionStatus Crm { get; private set; } = new()
     {
         State = "Unknown",
         Message = "尚未检查",
@@ -114,6 +115,7 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
         }
 
         activeOrigin = origin;
+        persistedSnapshot = null;
 
         if (pendingSession is not { } stored)
             return;
@@ -137,6 +139,8 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
                 Expires = cookie.Expires
             });
         }
+
+        persistedSnapshot = BuildSessionSnapshot();
     }
 
     /// <summary>
@@ -163,7 +167,9 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
         }
 
         using var response = await http.SendAsync(request, deadline.Token);
-        Persist();
+
+        if (response.Headers.Contains("Set-Cookie"))
+            Persist();
 
         if ((int)response.StatusCode is >= 300 and < 400)
         {
@@ -483,14 +489,14 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
     /// <summary>
     /// 只向严格验证的本人当天地址发送一次保存
     /// </summary>
-    public async Task Save(TimesheetDay day, List<KeyValuePair<string, string>> body, DateOnly date, CancellationToken ct)
+    public async Task Save(TimesheetDay day, List<KeyValuePair<string, string>> body, DateOnly date, int timeoutSeconds, CancellationToken ct)
     {
         if (date != DateOnly.FromDateTime(DateTime.Today))
             throw new ValidationException("日期已变化，禁止保存非当天记录");
 
         SelectOrigin(day.CrmOrigin);
         Target(day.CrmOrigin, day.EditPath, "/oa/hour/edit", EditQuery(day.PersonId, date));
-        await Request(day.EditPath, 30, ct, body);
+        await Request(day.EditPath, timeoutSeconds, ct, body);
     }
 
     /// <summary>
@@ -499,6 +505,7 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
     public void Logout()
     {
         pendingSession = null;
+        persistedSnapshot = null;
 
         foreach (Cookie cookie in cookies.GetAllCookies())
         {
@@ -515,36 +522,45 @@ public sealed class WorkHoursService : IWorkHoursService, IDisposable
     }
 
     /// <summary>
-    /// 只序列化源站 Cookie，不保存密码
+    /// 仅在源站 Cookie 实际变化时加密落库，避免只读检查频繁写盘
     /// </summary>
     private void Persist()
     {
-        var json = SerializeHelper.Serialize(new StoredSession
-        {
-            Origin = activeOrigin!.AbsoluteUri,
-            Cookies = [.. cookies.GetAllCookies().Cast<Cookie>()
-                .Where(c => !c.Expired && string.Equals(c.Domain.TrimStart('.'), activeOrigin.Host, StringComparison.OrdinalIgnoreCase))
-                .Select(c => new StoredCookie
-                {
-                    Name = c.Name,
-                    Value = c.Value,
-                    Domain = c.Domain,
-                    Path = c.Path,
-                    Expires = c.Expires
-                })]
-        });
+        var json = BuildSessionSnapshot();
+
+        if (json == persistedSnapshot)
+            return;
+
         var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.LocalMachine);
         var session = Convert.ToBase64String(encrypted);
         taskConfigService.UpdateByKey(key, current => current with { CrmSession = session }, BaseConfigType.ExecutionConfig);
+        persistedSnapshot = json;
     }
+
+    /// <summary>
+    /// 序列化当前源站有效 Cookie，不保存密码
+    /// </summary>
+    private string BuildSessionSnapshot() => SerializeHelper.Serialize(new StoredSession
+    {
+        Origin = activeOrigin!.AbsoluteUri,
+        Cookies = [.. cookies.GetAllCookies().Cast<Cookie>()
+            .Where(c => !c.Expired && string.Equals(c.Domain.TrimStart('.'), activeOrigin.Host, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c => c.Name, StringComparer.Ordinal)
+            .ThenBy(c => c.Path, StringComparer.Ordinal)
+            .Select(c => new StoredCookie
+            {
+                Name = c.Name,
+                Value = c.Value,
+                Domain = c.Domain,
+                Path = c.Path,
+                Expires = c.Expires
+            })]
+    });
 
     /// <summary>
     /// 释放连接
     /// </summary>
-    public void Dispose()
-    {
-        http.Dispose();
-    }
+    public void Dispose() => http.Dispose();
 
     /// <summary>
     /// 解析页面中的当前身份
